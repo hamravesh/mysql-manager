@@ -420,9 +420,21 @@ CHANGE REPLICATION SOURCE TO SOURCE_HOST='{self.source.host}',
             raise MysqlReplicationException()
 
         repl_status = self.get_replica_status()
-        if repl_status is not None and repl_status["Replica_IO_Running"] == "Yes" and repl_status["Replica_SQL_Running"] == "Yes": 
-            self._log("Replication is running")
-            return
+        stop_required = False
+        if repl_status is not None:
+            io = repl_status["Replica_IO_Running"]
+            sql = repl_status["Replica_SQL_Running"]
+            if (
+                io == sql == "Yes"
+                and repl_status["Source_Host"] == self.source.host
+                and int(repl_status["Source_Port"]) == int(self.source.port)
+            ):
+                self._log("Replication is running")
+                return
+
+            # A clone can inherit the donor's replication threads, including a
+            # reconnecting receiver. Both must be stopped before changing source.
+            stop_required = io != "No" or sql != "No"
 
         db = self._get_db()
         if db is None: 
@@ -432,6 +444,8 @@ CHANGE REPLICATION SOURCE TO SOURCE_HOST='{self.source.host}',
         with db: 
             with db.cursor() as cursor:
                 try: 
+                    if stop_required:
+                        cursor.execute("STOP REPLICA")
                     cursor.execute(
                         self._generate_change_master_command(repl_user, repl_password)
                     )
